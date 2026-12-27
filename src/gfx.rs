@@ -314,6 +314,14 @@ impl IDWriteTextRenderer_Impl for Pen_Impl {
     }
 }
 
+/// A picture: BGRA pixels with premultiplied alpha, rows from the top down.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<[u8; 4]>,
+}
+
 /// How much of the color a pixel with this much ink gets, for all 256 amounts of ink.
 /// Plain coverage makes light letters look too thin and dark ones too heavy. The numbers are fitted to what
 /// Direct2D draws in five shades of gray, so that text looks the same as in the rest of Windows.
@@ -427,6 +435,26 @@ impl Canvas {
     pub fn shape(&mut self, pieces: &[Piece], (x, y): (f32, f32), k: f32, mirror: Option<f32>, color: Color) {
         let (at, k) = (((x + self.shift) * self.scale, y * self.scale), k * self.scale);
         self.draw(pieces.iter().map(|p| p.place(at, k, mirror)), color);
+    }
+
+    /// A picture with round corners, pixel for pixel: whoever makes it knows the scale and gives it the right size.
+    pub fn image(&mut self, image: &Image, r: Rect, radius: f32) {
+        let piece = self.block(r, radius);
+        let pixel = |v: f32| (v * self.scale).round() as i32;
+        let (left, top) = (pixel(r.x + self.shift), pixel(r.y));
+        let (clip, stride, opacity) = (self.clip, self.width as usize, self.opacity);
+        let pixels = self.bytes().as_chunks_mut::<4>().0;
+        raster::cover([piece].into_iter(), clip, |y, x, row| {
+            let start = y as usize * stride + x as usize;
+            let line = (y - top) as usize;
+            for (i, (pixel, &share)) in pixels[start..].iter_mut().zip(row).enumerate() {
+                let column = (x + i as i32 - left) as usize;
+                if line < image.height && column < image.width {
+                    let ink = image.pixels[line * image.width + column].map(|v| v as f32 * opacity);
+                    blend(pixel, &ink, ink[3] / 255.0, share);
+                }
+            }
+        });
     }
 
     pub fn stroke(&mut self, r: Rect, radius: f32, thickness: f32, color: Color) {
@@ -614,6 +642,17 @@ mod tests {
         assert_eq!([3, 4, 5, 6].map(|y| alpha(&c, 7, y)), [0, 255, 255, 0]);
         // A curve that leaves the canvas doesn't write outside of it.
         c.paint(Color(0.0, 0.0, 0.0, 0.0), |c| c.trace(whole, |x| x * 9.0 - 40.0, 3.0, white));
+    }
+
+    #[test]
+    fn pictures_keep_their_pixels() {
+        let image = Image { width: 4, height: 4, pixels: vec![[10, 20, 30, 255]; 16] };
+        let mut c = canvas();
+        c.paint(Color(0.0, 0.0, 0.0, 0.0), |c| c.image(&image, Rect::new(2.0, 3.0, 6.0, 4.0), 0.0));
+        assert_eq!(c.pixels()[(3 * 20 + 2) * 4..][..4], [10, 20, 30, 255]);
+        // The picture ends before the place for it does, and nothing is read outside of it.
+        assert_eq!([1, 2, 5, 6].map(|x| alpha(&c, x, 4)), [0, 255, 255, 0]);
+        c.paint(Color(0.0, 0.0, 0.0, 0.0), |c| c.image(&image, Rect::new(-2.0, -3.0, 4.0, 4.0), 2.0));
     }
 
     #[test]
