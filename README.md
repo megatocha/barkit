@@ -13,10 +13,15 @@ What widgets on the Windows 11 taskbar have in common. It came out of BudsBar an
 | `res` (a crate of its own) | The icon, the version and the manifest for an exe, without the Windows SDK |
 
     [dependencies]
-    barkit = { path = "../barkit" }
+    barkit = { git = "https://github.com/megatocha/barkit" }
 
     [build-dependencies]
-    barkit-res = { path = "../barkit/res" }
+    barkit-res = { git = "https://github.com/megatocha/barkit" }
+
+`Cargo.lock` of the program remembers the commit, `cargo update barkit barkit-res` takes the newest one. To try a change
+before it is pushed, build the program with the folder next to it:
+
+    cargo build --config "patch.'https://github.com/megatocha/barkit'.barkit.path='../barkit'"
 
 Rules: no dependencies besides `windows`, no timers that poll, no Direct2D.
 
