@@ -1,0 +1,42 @@
+[workspace]
+members = ["res"]
+
+[package]
+name = "barkit"
+version = "0.1.0"
+edition = "2024"
+description = "What widgets on the Windows 11 taskbar have in common: drawing, text, the taskbar itself"
+license = "MIT"
+publish = false
+
+[dependencies]
+windows-core = "0.101"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+    "ApplicationModel",
+    "Foundation",
+    "Foundation_Collections",
+    "System_UserProfile",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies.windows]
+version = "0.101"
+features = ["Win32_Security", "Win32_System_StationsAndDesktops"]

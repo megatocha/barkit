@@ -1,0 +1,7 @@
+[package]
+name = "barkit-res"
+version = "0.1.0"
+edition = "2024"
+description = "Puts the icon, the version and the manifest into an exe without the Windows SDK. For build scripts"
+license = "MIT"
+publish = false

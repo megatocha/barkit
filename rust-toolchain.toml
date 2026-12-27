@@ -1,0 +1,7 @@
+# The gnullvm build: the linker comes with Rust, no Visual Studio or Windows SDK needed.
+# rustup uses it from here but refuses to install it from here, so it has to be installed once by name:
+# rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal --component clippy,rustfmt
+[toolchain]
+channel = "stable-x86_64-pc-windows-gnullvm"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
