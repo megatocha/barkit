@@ -142,8 +142,28 @@ fn measure(automation: &IUIAutomation, window: HWND, ask: Ask) -> Result<Answer>
 
 // ---------------------------------------------------------------- widgets of other programs
 
-/// The property of a widget with its place in the queue for the best spot.
-const RANK: PCWSTR = w!("barkit.rank");
+/// The property of a widget with its rank. It is a promise too: whoever has it steps aside for those who come
+/// earlier. BudsBar up to 0.6.2 has only `barkit.rank` and never moves, so it counts as a stranger.
+const RANK: PCWSTR = w!("barkit.order");
+
+/// The place of a widget in the row. The first one takes the best spot, the others go around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rank {
+    pub order: u32,
+    /// The row begins at the far end of the taskbar and not by the clock.
+    pub corner: bool,
+}
+
+impl Rank {
+    /// Never zero: that is what a window without the property has.
+    fn pack(self) -> usize {
+        (self.order as usize) << 2 | (self.corner as usize) << 1 | 1
+    }
+
+    fn unpack(value: usize) -> Option<Self> {
+        (value & 1 == 1).then_some(Self { order: (value >> 2) as u32, corner: value & 2 != 0 })
+    }
+}
 
 /// A window that another program has put on the taskbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,58 +173,136 @@ pub struct Guest {
     pub thread: u32,
     pub start: i32,
     pub end: i32,
+    /// None for a stranger: it knows nothing about others and won't move itself.
+    pub rank: Option<Rank>,
 }
 
-/// The message that widgets send each other when one has appeared, moved or gone.
+impl Guest {
+    /// Two widgets that both step aside would run from each other forever, so only the later one does.
+    /// The same number twice happens when one of them has lost its settings.
+    pub fn earlier(&self, order: u32, window: HWND) -> bool {
+        self.rank.is_none_or(|rank| (rank.order, self.window) < (order, window.0 as isize))
+    }
+}
+
+/// The message that widgets send each other when one has appeared, moved or gone, or when the ranks have changed.
+/// The rank of the receiver may be among them, see `swap`.
 pub fn moved_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("barkit.moved")) }
 }
 
-/// Tells other widgets which place this one takes in the queue. Two of them that both step aside
-/// would run from each other forever, so only the one with the larger number does.
-pub fn set_rank(widget: HWND, rank: usize) {
-    let _ = unsafe { SetPropW(widget, RANK, Some(HANDLE(rank as _))) };
+pub fn set_rank(widget: HWND, rank: Rank) {
+    let _ = unsafe { SetPropW(widget, RANK, Some(HANDLE(rank.pack() as _))) };
 }
 
-/// Widgets to step aside for. Whoever has no rank knows nothing about others and won't move itself.
-pub fn guests(bar: &Taskbar, rank: usize) -> Vec<Guest> {
-    let mut explorer = 0;
-    unsafe { GetWindowThreadProcessId(bar.window, Some(&mut explorer)) };
+pub fn rank(widget: HWND) -> Option<Rank> {
+    Rank::unpack(unsafe { GetPropW(widget, RANK) }.0 as usize)
+}
+
+/// All widgets of other programs that are seen on the taskbar.
+pub fn guests(bar: &Taskbar) -> Vec<Guest> {
     let mut found = Vec::new();
-    for window in foreign(bar.window, explorer) {
+    for window in foreign(bar) {
+        let (mut process, mut r) = (0, RECT::default());
         unsafe {
-            let theirs = GetPropW(window, RANK).0 as usize;
-            if !IsWindowVisible(window).as_bool() || theirs >= rank {
+            let thread = GetWindowThreadProcessId(window, Some(&mut process));
+            if !IsWindowVisible(window).as_bool() || GetWindowRect(window, &mut r).is_err() {
                 continue;
             }
-            let (mut process, mut r) = (0, RECT::default());
-            let thread = GetWindowThreadProcessId(window, Some(&mut process));
-            if GetWindowRect(window, &mut r).is_ok() {
-                let (start, end) = if bar.vertical() { (r.top, r.bottom) } else { (r.left, r.right) };
-                let (start, end) = (start - bar.origin(), end - bar.origin());
-                if end > start {
-                    found.push(Guest { window: window.0 as isize, process, thread, start, end });
-                }
+            let (start, end) = if bar.vertical() { (r.top, r.bottom) } else { (r.left, r.right) };
+            let (start, end) = (start - bar.origin(), end - bar.origin());
+            if end > start {
+                found.push(Guest { window: window.0 as isize, process, thread, start, end, rank: rank(window) });
             }
         }
     }
     found
 }
 
+/// Who stands next to this widget and can change places with it: on the left or above, on the right or below.
+pub fn sides(widget: HWND, guests: &[Guest]) -> [Option<Guest>; 2] {
+    let Some(Rank { order, corner }) = rank(widget) else { return [None; 2] };
+    beside(order, corner, widget, guests)
+}
+
+fn beside(order: u32, corner: bool, widget: HWND, guests: &[Guest]) -> [Option<Guest>; 2] {
+    let row = || guests.iter().copied().filter(|g| g.rank.is_some_and(|r| r.corner == corner));
+    let place = |g: &Guest| (g.rank.map(|r| r.order), g.window);
+    let before = row().filter(|g| g.earlier(order, widget)).max_by_key(place);
+    let after = row().filter(|g| !g.earlier(order, widget)).min_by_key(place);
+    // By the clock the row grows to the left.
+    if corner { [before, after] } else { [after, before] }
+}
+
+/// Which sides have somebody to change places with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moves {
+    /// On the left or above, on the right or below.
+    pub sides: [bool; 2],
+    pub vertical: bool,
+}
+
+/// None when the widget stands alone.
+pub fn moves(bar: &Taskbar, widget: HWND, guests: &[Guest]) -> Option<Moves> {
+    let sides = sides(widget, guests).map(|guest| guest.is_some());
+    sides.contains(&true).then_some(Moves { sides, vertical: bar.vertical() })
+}
+
+/// Changes places with a neighbor. Both find their new ranks on their windows once `tell_guests` is called.
+pub fn swap(widget: HWND, with: &Guest) {
+    let (Some(mine), Some(theirs)) = (rank(widget), with.rank) else { return };
+    let (my, their) = swapped(mine.order, theirs.order, with.earlier(mine.order, widget));
+    set_rank(widget, Rank { order: my, ..mine });
+    set_rank(HWND(with.window as _), Rank { order: their, ..theirs });
+}
+
+/// `behind` is whether the first one was the later one.
+fn swapped(mine: u32, theirs: u32, behind: bool) -> (u32, u32) {
+    match (mine == theirs, behind) {
+        (false, _) => (theirs, mine),
+        (true, true) => (mine, theirs + 1),
+        (true, false) => (mine + 1, theirs),
+    }
+}
+
+/// Tells without polling that the clock area or the widget of another program has moved, hidden or gone away.
+pub struct Watch(Vec<HWINEVENTHOOK>);
+
+impl Watch {
+    pub fn new(bar: &Taskbar, guests: &[Guest], notify: WINEVENTPROC) -> Self {
+        let mut explorer = 0;
+        let thread = unsafe { GetWindowThreadProcessId(bar.tray, Some(&mut explorer)) };
+        let to = EVENT_OBJECT_LOCATIONCHANGE;
+        let hook = |process, thread, from| unsafe {
+            SetWinEventHook(from, to, None, notify, process, thread, WINEVENT_OUTOFCONTEXT)
+        };
+        let clock = hook(explorer, thread, to);
+        let guests = guests.iter().map(|g| hook(g.process, g.thread, EVENT_OBJECT_DESTROY));
+        Self([clock].into_iter().chain(guests).filter(|hook| !hook.is_invalid()).collect())
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        for hook in self.0.drain(..) {
+            let _ = unsafe { UnhookWinEvent(hook) };
+        }
+    }
+}
+
 /// Tells the other widgets on the taskbar to look around again.
 pub fn tell_guests(bar: &Taskbar) {
-    let mut explorer = 0;
-    unsafe { GetWindowThreadProcessId(bar.window, Some(&mut explorer)) };
-    for window in foreign(bar.window, explorer) {
+    for window in foreign(bar) {
         let _ = unsafe { PostMessageW(Some(window), moved_message(), WPARAM(0), LPARAM(0)) };
     }
 }
 
 /// Children of the taskbar that belong neither to explorer nor to this program.
-fn foreign(taskbar: HWND, explorer: u32) -> Vec<HWND> {
-    let (mut all, mut last) = (Vec::new(), None);
+fn foreign(bar: &Taskbar) -> Vec<HWND> {
+    let (mut all, mut last, mut explorer) = (Vec::new(), None, 0);
+    unsafe { GetWindowThreadProcessId(bar.window, Some(&mut explorer)) };
     let own = std::process::id();
-    while let Ok(window) = unsafe { FindWindowExW(Some(taskbar), last, None, None) } {
+    while let Ok(window) = unsafe { FindWindowExW(Some(bar.window), last, None, None) } {
         let mut process = 0;
         unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
         if process != explorer && process != own {
@@ -326,7 +424,49 @@ mod tests {
     }
 
     fn guest(start: i32, end: i32) -> Guest {
-        Guest { window: 1, process: 1, thread: 1, start, end }
+        Guest { window: 1, process: 1, thread: 1, start, end, rank: None }
+    }
+
+    fn ranked(window: isize, order: u32, corner: bool) -> Guest {
+        Guest { window, rank: Some(Rank { order, corner }), ..guest(0, 100) }
+    }
+
+    #[test]
+    fn ranks_survive_the_property() {
+        for rank in
+            [Rank { order: 0, corner: false }, Rank { order: 0, corner: true }, Rank { order: 20, corner: false }]
+        {
+            assert_eq!(Rank::unpack(rank.pack()), Some(rank));
+        }
+        assert_eq!(Rank::unpack(0), None);
+    }
+
+    #[test]
+    fn only_the_later_one_steps_aside() {
+        let me = HWND(5 as _);
+        assert!(ranked(9, 10, false).earlier(20, me) && !ranked(9, 20, false).earlier(10, me));
+        // With equal numbers exactly one of the two gives way.
+        assert!(!ranked(9, 10, false).earlier(10, me) && ranked(5, 10, false).earlier(10, HWND(9 as _)));
+        assert!(guest(0, 100).earlier(0, me), "a stranger never moves");
+    }
+
+    #[test]
+    fn neighbors_stand_on_both_sides() {
+        let me = HWND(5 as _);
+        let all = [ranked(1, 30, false), ranked(2, 10, false), ranked(3, 40, false), ranked(4, 20, true), guest(0, 9)];
+        let windows = |order, corner| beside(order, corner, me, &all).map(|g| g.map(|g| g.window));
+        // By the clock the first one is the rightmost, at the other end the leftmost.
+        assert_eq!(windows(20, false), [Some(1), Some(2)]);
+        assert_eq!(windows(5, false), [Some(2), None]);
+        assert_eq!(windows(50, false), [None, Some(3)]);
+        assert_eq!(windows(30, true), [Some(4), None]);
+        assert_eq!(beside(20, true, me, &[guest(0, 9)]), [None, None], "a stranger can't be asked to move");
+    }
+
+    #[test]
+    fn swapping_turns_the_order_around() {
+        assert_eq!([swapped(20, 10, true), swapped(10, 20, false)], [(10, 20), (20, 10)]);
+        assert_eq!([swapped(10, 10, true), swapped(10, 10, false)], [(10, 11), (11, 10)]);
     }
 
     #[test]
@@ -359,7 +499,7 @@ mod tests {
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap()
         };
         let answer = look(&automation, ask).unwrap();
-        println!("{:?}, clock from {}\n{answer:?}\n{:?}", bar.edge, bar.tray_at, guests(&bar, 100));
+        println!("{:?}, clock from {}\n{answer:?}\n{:?}", bar.edge, bar.tray_at, guests(&bar));
         assert!(answer.buttons.iter().any(|b| b.app));
         let whole = measure(&automation, bar.window, ask).unwrap();
         assert_eq!(answer.buttons, whole.buttons, "the short way sees the same");
