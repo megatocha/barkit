@@ -1,10 +1,10 @@
 # barkit
 
-What widgets on the Windows 11 taskbar have in common. It came out of BudsBar and is shared by BudsBar and TwinkleBar.
+What widgets on the Windows 11 taskbar have in common. It came out of BudsBar and is shared by BudsBar, TwinkleBar and QuickBar.
 
 | Module | What it does |
 | --- | --- |
-| `gfx`, `raster` | A canvas in memory: rounded shapes, text through DirectWrite, curves |
+| `gfx`, `raster` | A canvas in memory: rounded shapes, text through DirectWrite, curves, pictures |
 | `anim` | Moves a number smoothly to its target |
 | `theme` | Colors of Windows: light, dark, high contrast, the accent color |
 | `shell` | The taskbars of all monitors, the time, the registry, the clipboard |
