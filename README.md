@@ -11,6 +11,11 @@ What widgets on the Windows 11 taskbar have in common. It came out of BudsBar an
 | `shell` | The taskbars of all monitors, the time, the registry, the clipboard |
 | `neighbors` | What stands on a taskbar and where a widget fits; widgets of other programs step aside for each other and can change places |
 | `startup` | Starting together with Windows |
+| `update` | Updates from GitHub Releases: looks, checks the SHA-256, puts the new exe in place and restarts |
+| `instance` | One running copy of a program, the second one asks it to show its window |
+| `files` | The folder in `%APPDATA%`, writing settings so that a power cut leaves the old ones whole |
+| `lang` | Chooses a language from the ones of Windows |
+| `radio`, `bluetooth` | Events of the Bluetooth adapter, devices and their charge |
 | `res` (a crate of its own) | The icon, the version and the manifest for an exe, without the Windows SDK |
 
     [dependencies]
