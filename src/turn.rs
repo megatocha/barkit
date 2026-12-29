@@ -116,7 +116,9 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
         debug_assert!(page.len() >= (y + 1) * width);
         y * width..(y + 1) * width
     };
-    let through = |a: Pixel, b: Pixel| mix(mix(ground, a, gone), b, come);
+    let through = |ground: Pixel, a: Pixel, b: Pixel| mix(mix(ground, a, gone), b, come);
+    // The strip itself is the same on both pages, only what is written on it goes. Nothing is written at its end.
+    let under = |y: usize| if y < foot { ground } else { upper[(y + 1) * width - 1] };
 
     match way {
         Way::Melt => {
@@ -134,7 +136,7 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
                 let (left, right) = if y < foot { (left, right) } else { (0, 0) };
                 for (x, pixel) in strip.iter_mut().enumerate() {
                     let at = |page: &[Pixel], x: i32| page.get(x as usize).copied().unwrap_or(ground);
-                    *pixel = through(at(a, x as i32 + left), at(b, x as i32 - right));
+                    *pixel = through(under(y), at(a, x as i32 + left), at(b, x as i32 - right));
                 }
             }
         }
@@ -147,14 +149,14 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
                 for (x, pixel) in strip.iter_mut().enumerate() {
                     let at = x as i32;
                     *pixel = if y >= foot {
-                        through(a[x], b[x])
+                        through(under(y), a[x], b[x])
                     } else if at >= edge {
                         let on = if at < edge + hair as i32 { share(seam) } else { 0 };
                         mix(b[(at - edge) as usize], line, on)
                     } else {
-                        let under = a.get((at + left) as usize).copied().unwrap_or(ground);
+                        let below = a.get((at + left) as usize).copied().unwrap_or(ground);
                         let near = (1.0 - (edge - at) as f32 / soft).max(0.0);
-                        shade(mix(under, ground, dim), dark * near * near)
+                        shade(mix(below, ground, dim), dark * near * near)
                     };
                 }
             }
@@ -203,7 +205,7 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
             for (y, strip) in rows {
                 if y >= foot {
                     for (x, pixel) in strip.iter_mut().enumerate() {
-                        *pixel = through(upper[y * width + x], deep[y * width + x]);
+                        *pixel = through(under(y), upper[y * width + x], deep[y * width + x]);
                     }
                     continue;
                 }
@@ -275,9 +277,11 @@ mod tests {
             (0..1200).map(|i| if i % 40 == x && i / 40 >= 22 { [255; 4] } else { [0; 4] }).collect::<Vec<_>>()
         };
         for way in [Way::Slide, Way::Push, Way::Depth, Way::Melt] {
-            for d in [0.1, 0.4, 0.7] {
+            for d in [0.1, 0.33, 0.7] {
                 let out = turned(way, d, [&page(33), &page(33)]);
                 assert!((0..40).all(|x| x == 33 || out[25 * 40 + x] == [0; 4]), "{way:?} moves the footer");
+                let strip = vec![[7, 7, 7, 200]; 1200];
+                assert_eq!(turned(way, d, [&strip, &strip])[25 * 40 + 9], [7, 7, 7, 200], "{way:?} blinks");
             }
         }
     }
