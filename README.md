@@ -6,6 +6,7 @@ What widgets on the Windows 11 taskbar have in common. It came out of BudsBar an
 | --- | --- |
 | `gfx`, `raster` | A canvas in memory: rounded shapes, text through DirectWrite, curves, pictures |
 | `anim` | Moves a number smoothly to its target |
+| `turn` | One page of a window turns into another |
 | `theme` | Colors of Windows: light, dark, high contrast, the accent color |
 | `shell` | The taskbars of all monitors, the time, the registry, the clipboard |
 | `neighbors` | What stands on a taskbar and where a widget fits; widgets of other programs step aside for each other and can change places |
