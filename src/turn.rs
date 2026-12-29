@@ -192,21 +192,28 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
         }
         Way::Depth => {
             let middle = (width as f32 / 2.0, (top + foot) as f32 / 2.0);
-            let near = |page: &[Pixel], (x, y): (usize, usize), size: f32| {
-                let at = |v: usize, middle: f32| (v as f32 + 0.5 - middle) / size + middle - 0.5;
-                sample(page, (width, foot), (at(x, middle.0), at(y, middle.1)), ground)
+            // Only one of the pages is seen at a time.
+            let (page, seen, size) =
+                if gone > 0 { (upper, gone, 1.0 + 0.07 * d) } else { (deep, come, 0.92 + 0.08 * d) };
+            let near = |v: usize, middle: f32| {
+                let v = (v as f32 + 0.5 - middle) / size + middle - 0.5;
+                (v.floor() as i32, share(v - v.floor()))
             };
-            let sizes = (1.0 + 0.07 * d, 0.92 + 0.08 * d);
+            let columns: Vec<_> = (0..width).map(|x| near(x, middle.0)).collect();
             for (y, strip) in rows {
-                for (x, pixel) in strip.iter_mut().enumerate() {
-                    let i = y * width + x;
-                    *pixel = if y >= foot {
-                        through(upper[i], deep[i])
-                    } else {
-                        let a = if gone > 0 { near(upper, (x, y), sizes.0) } else { ground };
-                        let b = if come > 0 { near(deep, (x, y), sizes.1) } else { ground };
-                        through(a, b)
-                    };
+                if y >= foot {
+                    for (x, pixel) in strip.iter_mut().enumerate() {
+                        *pixel = through(upper[y * width + x], deep[y * width + x]);
+                    }
+                    continue;
+                }
+                let (first, lower) = near(y, middle.1);
+                let line = |y: i32| if (0..foot as i32).contains(&y) { &page[row(page, y as usize)] } else { &[] };
+                let (above, below) = (line(first), line(first + 1));
+                for (pixel, &(left, right)) in strip.iter_mut().zip(&columns) {
+                    let at = |line: &[Pixel], x: i32| line.get(x as usize).copied().unwrap_or(ground);
+                    let between = |line: &[Pixel]| mix(at(line, left), at(line, left + 1), right);
+                    *pixel = mix(ground, mix(between(above), between(below), lower), seen);
                 }
             }
         }
@@ -234,18 +241,6 @@ fn mix(a: Pixel, b: Pixel, part: u32) -> Pixel {
 /// Lays black over a pixel.
 fn shade(pixel: Pixel, dark: f32) -> Pixel {
     if dark <= 0.0 { pixel } else { mix(pixel, [0, 0, 0, 255], share(dark)) }
-}
-
-/// The color between four pixels.
-fn sample(page: &[Pixel], (width, height): (usize, usize), (x, y): (f32, f32), ground: Pixel) -> Pixel {
-    let (left, top) = (x.floor(), y.floor());
-    let at = |x: f32, y: f32| {
-        let inside = x >= 0.0 && y >= 0.0 && x < width as f32 && y < height as f32;
-        if inside { page[y as usize * width + x as usize] } else { ground }
-    };
-    let across = share(x - left);
-    let line = |y: f32| mix(at(left, y), at(left + 1.0, y), across);
-    mix(line(top), line(top + 1.0), share(y - top))
 }
 
 #[cfg(test)]
