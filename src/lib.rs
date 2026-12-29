@@ -15,6 +15,7 @@ pub mod neighbors;
 pub mod radio;
 pub mod raster;
 pub mod shell;
+pub mod sound;
 pub mod startup;
 pub mod theme;
 pub mod turn;

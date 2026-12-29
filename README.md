@@ -16,6 +16,7 @@ What widgets on the Windows 11 taskbar have in common. It came out of BudsBar an
 | `files` | The folder in `%APPDATA%`, writing settings so that a power cut leaves the old ones whole |
 | `lang` | Chooses a language from the ones of Windows |
 | `radio`, `bluetooth` | Events of the Bluetooth adapter, devices and their charge |
+| `sound` | Kinds of sound devices and their icons: headphones, speakers, a screen, a microphone |
 | `res` (a crate of its own) | The icon, the version and the manifest for an exe, without the Windows SDK |
 
     [dependencies]
