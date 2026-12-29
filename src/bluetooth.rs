@@ -17,6 +17,13 @@ pub struct Device {
     pub connected: bool,
 }
 
+impl Device {
+    /// Headphones, speakers and whatever else plays sound.
+    pub fn audio(&self) -> bool {
+        self.class >> 8 & 0x1F == 4
+    }
+}
+
 /// Everything that is connected right now, with `paired` also what only could be. The radio is not used: Windows
 /// answers from memory.
 pub fn devices(paired: bool) -> Vec<Device> {
