@@ -349,6 +349,8 @@ pub struct Canvas {
     /// Common opacity and shift for transitions between pages.
     pub opacity: f32,
     pub shift: f32,
+    /// How far below the top of the canvas the page begins, whole pixels. `paint` leaves it as it is.
+    pub drop: f32,
     clip: Area,
 }
 
@@ -382,6 +384,7 @@ impl Canvas {
                 scale,
                 opacity: 1.0,
                 shift: 0.0,
+                drop: 0.0,
                 clip: Area { left: 0.0, top: 0.0, right: width as f32, bottom: height as f32 },
             })
         }
@@ -396,7 +399,7 @@ impl Canvas {
         draw(self);
     }
 
-    fn bytes(&mut self) -> &mut [u8] {
+    pub(crate) fn bytes(&mut self) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.bits, (self.width * self.height * 4) as usize) }
     }
 
@@ -423,7 +426,7 @@ impl Canvas {
 
     fn block(&self, r: Rect, radius: f32) -> Piece {
         let x = r.x + self.shift + r.w / 2.0;
-        Piece::block(x, r.y + r.h / 2.0, r.w, r.h, radius).place((0.0, 0.0), self.scale, None)
+        Piece::block(x, r.y + self.drop + r.h / 2.0, r.w, r.h, radius).place((0.0, 0.0), self.scale, None)
     }
 
     pub fn fill(&mut self, r: Rect, radius: f32, color: Color) {
@@ -433,7 +436,7 @@ impl Canvas {
     /// Draws pieces with their top left corner at `x`, `y` and a unit equal to `k`.
     /// `mirror` flips them within the width `mirror`.
     pub fn shape(&mut self, pieces: &[Piece], (x, y): (f32, f32), k: f32, mirror: Option<f32>, color: Color) {
-        let (at, k) = (((x + self.shift) * self.scale, y * self.scale), k * self.scale);
+        let (at, k) = (((x + self.shift) * self.scale, (y + self.drop) * self.scale), k * self.scale);
         self.draw(pieces.iter().map(|p| p.place(at, k, mirror)), color);
     }
 
@@ -441,7 +444,7 @@ impl Canvas {
     pub fn image(&mut self, image: &Image, r: Rect, radius: f32) {
         let piece = self.block(r, radius);
         let pixel = |v: f32| (v * self.scale).round() as i32;
-        let (left, top) = (pixel(r.x + self.shift), pixel(r.y));
+        let (left, top) = (pixel(r.x + self.shift), pixel(r.y) + pixel(self.drop));
         let (clip, stride, opacity) = (self.clip, self.width as usize, self.opacity);
         let pixels = self.bytes().as_chunks_mut::<4>().0;
         raster::cover([piece].into_iter(), clip, |y, x, row| {
@@ -495,14 +498,14 @@ impl Canvas {
             return;
         }
         let ink = [blue * a, green * a, red * a, a].map(|v| v * 255.0);
-        let (clip, scale, stride) = (self.clip, self.scale, self.width as usize);
+        let (clip, scale, stride, drop) = (self.clip, self.scale, self.width as usize, self.drop);
         let first = (r.x * scale).round() as i32 + (self.shift * scale).round() as i32;
         let columns: Vec<_> = self.middles(r).collect();
         let pixels = self.bytes().as_chunks_mut::<4>().0;
         for (i, middle) in columns.into_iter().enumerate() {
             let x = first + i as i32;
             let (from, to) = span(middle);
-            let (from, to) = ((from * scale).max(clip.top), (to * scale).min(clip.bottom));
+            let (from, to) = (((from + drop) * scale).max(clip.top), ((to + drop) * scale).min(clip.bottom));
             if (x as f32) < clip.left || x as f32 >= clip.right || from >= to {
                 continue;
             }
@@ -516,8 +519,8 @@ impl Canvas {
     /// Clips everything that `draw` draws, text to whole pixels.
     pub fn clipped(&mut self, clip: Rect, draw: impl FnOnce(&mut Self)) {
         let before = self.clip;
-        let x = clip.x + self.shift;
-        let area = Area { left: x, top: clip.y, right: x + clip.w, bottom: clip.y + clip.h };
+        let (x, y) = (clip.x + self.shift, clip.y + self.drop);
+        let area = Area { left: x, top: y, right: x + clip.w, bottom: y + clip.h };
         let [left, top, right, bottom] = [area.left, area.top, area.right, area.bottom].map(|v| v * self.scale);
         self.clip = Area { left, top, right, bottom }.within(before);
         draw(self);
@@ -542,7 +545,7 @@ impl Canvas {
             Align::Right => x - w,
         };
         let pixel = |v: f32| (v * self.scale).round() as i32;
-        let (left, top) = (pixel(left) + pixel(self.shift), pixel(y - h / 2.0));
+        let (left, top) = (pixel(left) + pixel(self.shift), pixel(y - h / 2.0) + pixel(self.drop));
         let curve = ink_curve(color, self.gfx.contrast);
         let Color(r, g, b, a) = color.fade(self.opacity);
         let paint = [b * a, g * a, r * a, a].map(|v| v * 255.0);
@@ -653,6 +656,28 @@ mod tests {
         // The picture ends before the place for it does, and nothing is read outside of it.
         assert_eq!([1, 2, 5, 6].map(|x| alpha(&c, x, 4)), [0, 255, 255, 0]);
         c.paint(Color(0.0, 0.0, 0.0, 0.0), |c| c.image(&image, Rect::new(-2.0, -3.0, 4.0, 4.0), 2.0));
+    }
+
+    #[test]
+    fn a_page_can_begin_lower() {
+        let white = Color(1.0, 1.0, 1.0, 1.0);
+        let image = Image { width: 2, height: 1, pixels: vec![[255; 4]; 2] };
+        let mut c = canvas();
+        let mut draw = |drop| {
+            c.drop = drop;
+            c.paint(Color(0.0, 0.0, 0.0, 0.0), |c| {
+                c.fill(Rect::new(0.0, 0.0, 2.0, 1.0), 0.0, white);
+                c.image(&image, Rect::new(3.0, 1.0, 2.0, 1.0), 0.0);
+                c.under(Rect::new(6.0, 0.0, 2.0, 3.0), |_| 2.0, white);
+                c.clipped(Rect::new(9.0, 0.0, 11.0, 6.0), |c| {
+                    c.text("M", Font::text(8.0), 10.0, 3.0, Align::Left, white);
+                });
+            });
+            c.pixels().to_vec()
+        };
+        let (high, low) = (draw(0.0), draw(4.0));
+        // Four rows of twenty pixels.
+        assert!(high[..6 * 80] == low[4 * 80..] && low[..4 * 80].iter().all(|v| *v == 0));
     }
 
     #[test]
