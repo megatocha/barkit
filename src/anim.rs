@@ -64,7 +64,7 @@ impl Tween {
 }
 
 /// A spring that comes to rest without swinging.
-fn spring(t: f32) -> f32 {
+pub fn spring(t: f32) -> f32 {
     const STIFF: f32 = 9.0;
     let rest = |t: f32| (1.0 + STIFF * t) * (-STIFF * t).exp();
     (1.0 - rest(t)) / (1.0 - rest(1.0))
