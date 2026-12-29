@@ -38,6 +38,8 @@ impl Way {
 pub struct Place {
     /// The color under the pages.
     pub ground: Color,
+    /// Goes along the edge of a page over another one: in the dark a shadow is not enough.
+    pub line: Color,
     /// The part that the window shows now, from the bottom up.
     pub height: f32,
     /// How tall the deeper page is.
@@ -99,8 +101,11 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
     let ground = canvas_color(place.ground);
     let top = (height as i32 - px(place.height)).max(0) as usize;
     let foot = height - px(place.footer).max(0) as usize;
-    // The old page is almost gone when the new one starts to be seen, on the way back too.
-    let (gone, come) = (share(1.0 - d / 0.5), share((d - 0.3) / 0.7));
+    // The old page is gone when the new one starts to be seen, on the way back too: never two texts in one place.
+    let (gone, come) = (share(1.0 - d / 0.34), share((d - 0.32) / 0.68));
+    let Color(r, g, b, seam) = place.line;
+    let line = canvas_color(Color(r, g, b, 1.0));
+    let hair = scale.round().max(1.0);
     let out = canvas.bytes().as_chunks_mut::<4>().0;
     // The corners of a growing page stay round to the very end: there they are the corners of the window.
     if d <= 0.0 || d >= 1.0 {
@@ -115,19 +120,19 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
 
     match way {
         Way::Melt => {
-            for (y, line) in rows {
+            for (y, strip) in rows {
                 let (a, b) = (&upper[row(upper, y)], &deep[row(deep, y)]);
-                for (x, pixel) in line.iter_mut().enumerate() {
+                for (x, pixel) in strip.iter_mut().enumerate() {
                     *pixel = mix(a[x], b[x], share(d));
                 }
             }
         }
         Way::Slide => {
             let (left, right) = (px(24.0 * d), px(40.0 * (1.0 - d)));
-            for (y, line) in rows {
+            for (y, strip) in rows {
                 let (a, b) = (&upper[row(upper, y)], &deep[row(deep, y)]);
                 let (left, right) = if y < foot { (left, right) } else { (0, 0) };
-                for (x, pixel) in line.iter_mut().enumerate() {
+                for (x, pixel) in strip.iter_mut().enumerate() {
                     let at = |page: &[Pixel], x: i32| page.get(x as usize).copied().unwrap_or(ground);
                     *pixel = through(at(a, x as i32 + left), at(b, x as i32 - right));
                 }
@@ -137,14 +142,15 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
             let edge = px(width as f32 / scale * (1.0 - d));
             let (left, soft) = (px(width as f32 / scale * 0.25 * d), 24.0 * scale);
             let (dim, dark) = (share(0.45 * d), 0.2 * (d * 8.0).min(1.0));
-            for (y, line) in rows {
+            for (y, strip) in rows {
                 let (a, b) = (&upper[row(upper, y)], &deep[row(deep, y)]);
-                for (x, pixel) in line.iter_mut().enumerate() {
+                for (x, pixel) in strip.iter_mut().enumerate() {
                     let at = x as i32;
                     *pixel = if y >= foot {
                         through(a[x], b[x])
                     } else if at >= edge {
-                        b[(at - edge) as usize]
+                        let on = if at < edge + hair as i32 { share(seam) } else { 0 };
+                        mix(b[(at - edge) as usize], line, on)
                     } else {
                         let under = a.get((at + left) as usize).copied().unwrap_or(ground);
                         let near = (1.0 - (edge - at) as f32 / soft).max(0.0);
@@ -164,16 +170,18 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
             // The shadow comes with the first steps and goes with the last ones.
             let dark = 0.22 * (d * 6.0).min(1.0) * ((1.0 - d) * 6.0).min(1.0);
             let (dim, own, seen) = (share(0.6 * d), share(1.0 - d / 0.25), share((d - 0.05) / 0.35));
-            for (y, line) in rows {
+            for (y, strip) in rows {
                 let (a, b) = (&upper[row(upper, y)], &deep[row(deep, y)]);
                 let down = (y as f32 + 0.5 - mid.1).abs() - half.1 + radius;
-                for (x, pixel) in line.iter_mut().enumerate() {
+                for (x, pixel) in strip.iter_mut().enumerate() {
                     let side = (x as f32 + 0.5 - mid.0).abs() - half.0 + radius;
                     // How far the pixel is from the edge, less than zero inside.
                     let far = if side > 0.0 && down > 0.0 { side.hypot(down) } else { side.max(down) } - radius;
                     let cover = share(0.5 - far);
                     let near = (1.0 - far.max(0.0) / soft).max(0.0);
                     let inside = if cover > 0 { mix(mix(ground, a[x], own), b[x], seen) } else { ground };
+                    let rim = seam * (far + hair + 0.5).clamp(0.0, 1.0) * (d * 6.0).min(1.0);
+                    let inside = mix(inside, line, share(rim));
                     *pixel = if cover == 256 {
                         inside
                     } else {
@@ -189,8 +197,8 @@ pub fn frame(canvas: &mut Canvas, way: Way, d: f32, [upper, deep]: [&[Pixel]; 2]
                 sample(page, (width, foot), (at(x, middle.0), at(y, middle.1)), ground)
             };
             let sizes = (1.0 + 0.07 * d, 0.92 + 0.08 * d);
-            for (y, line) in rows {
-                for (x, pixel) in line.iter_mut().enumerate() {
+            for (y, strip) in rows {
+                for (x, pixel) in strip.iter_mut().enumerate() {
                     let i = y * width + x;
                     *pixel = if y >= foot {
                         through(upper[i], deep[i])
@@ -251,7 +259,7 @@ mod tests {
         let mut c = Canvas::new(&Gfx::new("en").unwrap(), 40, 30, 1.0).unwrap();
         let opener = Rect::new(30.0, 22.0, 6.0, 6.0);
         let ground = Color(0.0, 0.0, 0.0, 0.0);
-        frame(&mut c, way, d, pages, &Place { ground, height: 30.0, deeper: 30.0, footer: 8.0, opener });
+        frame(&mut c, way, d, pages, &Place { ground, line: ground, height: 30.0, deeper: 30.0, footer: 8.0, opener });
         copy(&c)
     }
 
