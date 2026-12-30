@@ -1,7 +1,7 @@
 //! Updates from GitHub Releases. A thread asks for the latest release a few times a day, checks the
 //! download and puts it in place of the exe. The window then restarts the program at a quiet moment.
 //!
-//! With updates turned off it makes no requests at all.
+//! With updates turned off it makes no requests by itself, only when somebody asks to look.
 
 use crate::startup;
 use std::io::{Error, Result, Write};
@@ -54,10 +54,22 @@ pub enum News {
     Installed,
     /// There is a newer version, but the exe can't be replaced here.
     Available(String),
+    /// Somebody has asked, and there is no answer yet.
+    Looking,
+    /// Two answers for somebody who has asked: nothing newer, and no way to learn it. A check that nobody has asked
+    /// for doesn't tell them.
+    Latest,
+    Failed,
+}
+
+/// What the thread is told.
+enum Ask {
+    Turn(bool),
+    Look,
 }
 
 pub struct Updater {
-    turn: Sender<bool>,
+    ask: Sender<Ask>,
     news: Receiver<News>,
 }
 
@@ -65,41 +77,51 @@ impl Updater {
     /// `notify` is called from the thread when there is news.
     pub fn start(program: Program, fetch: Fetch, on: bool, notify: impl Fn() + Send + 'static) -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
-        let (turn, turned) = channel();
+        let (ask, asked) = channel();
         let (tell, news) = channel();
         let work = move || {
             clean(&exe);
             let (mut on, mut pause) = (on, FIRST);
             loop {
-                let turned = if on { turned.recv_timeout(pause) } else { turned.recv().map_err(Into::into) };
-                match turned {
+                let heard = if on { asked.recv_timeout(pause) } else { asked.recv().map_err(Into::into) };
+                let by_hand = match heard {
                     // Just turned on: look at once.
-                    Ok(now) => (on, pause) = (now, Duration::from_secs(1)),
-                    Err(RecvTimeoutError::Disconnected) => return,
-                    Err(RecvTimeoutError::Timeout) => {
-                        let found = if program.possible() {
-                            program.check_apart(&fetch, &exe)
-                        } else {
-                            program.check(&fetch, &exe)
-                        };
-                        pause = if found.is_ok() { NEXT } else { AFTER_FAILURE };
-                        let Ok(Some(found)) = found else { continue };
-                        let installed = found == News::Installed;
-                        let _ = tell.send(found);
-                        notify();
-                        if installed {
-                            return;
-                        }
+                    Ok(Ask::Turn(now)) => {
+                        (on, pause) = (now, Duration::from_secs(1));
+                        continue;
                     }
+                    Ok(Ask::Look) => true,
+                    Err(RecvTimeoutError::Timeout) => false,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
+                let found =
+                    if program.possible() { program.check_apart(&fetch, &exe) } else { program.check(&fetch, &exe) };
+                pause = if found.is_ok() { NEXT } else { AFTER_FAILURE };
+                let found = match found {
+                    Ok(Some(found)) => found,
+                    Ok(None) if by_hand => News::Latest,
+                    Err(_) if by_hand => News::Failed,
+                    _ => continue,
+                };
+                let installed = found == News::Installed;
+                let _ = tell.send(found);
+                notify();
+                if installed {
+                    return;
                 }
             }
         };
         std::thread::Builder::new().name("update".into()).stack_size(256 * 1024).spawn(work).ok()?;
-        Some(Self { turn, news })
+        Some(Self { ask, news })
     }
 
     pub fn turn(&self, on: bool) {
-        let _ = self.turn.send(on);
+        let _ = self.ask.send(Ask::Turn(on));
+    }
+
+    /// Looks for a new version now, even with updates turned off, and always answers. Returns what to tell meanwhile.
+    pub fn look(&self) -> News {
+        if self.ask.send(Ask::Look).is_ok() { News::Looking } else { News::Failed }
     }
 
     pub fn news(&self) -> Option<News> {
@@ -427,6 +449,22 @@ mod tests {
         clean(&exe);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "nothing but the exe is left");
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn answers_when_asked() {
+        let exe = PathBuf::from(std::env::var_os("CARGO").unwrap());
+        // Updates are turned off, and it looks all the same.
+        for (exe, answer) in [(exe, News::Latest), (PathBuf::from("nothing"), News::Failed)] {
+            let (tell, told) = channel();
+            let fetch = PROGRAM.pretend(PROGRAM.version, exe);
+            let updater = Updater::start(PROGRAM, fetch, false, move || _ = tell.send(())).unwrap();
+            for _ in 0..2 {
+                assert_eq!(updater.look(), News::Looking);
+                told.recv_timeout(Duration::from_secs(20)).unwrap();
+                assert_eq!(updater.news(), Some(answer.clone()));
+            }
+        }
     }
 
     #[test]
