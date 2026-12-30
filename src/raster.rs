@@ -157,6 +157,23 @@ impl Figure {
         Self { outlines, area, spans: Vec::with_capacity(8) }
     }
 
+    /// Which pieces all the lines between `from` and `to` cross, if they cross each one in the same place: between
+    /// round corners every row of pixels is the same. A bit for every piece.
+    fn steady(&self, from: f32, to: f32) -> Option<u64> {
+        if self.outlines.len() > 64 {
+            return None;
+        }
+        self.outlines.iter().enumerate().try_fold(0, |crossed, (i, (outline, _))| {
+            let Outline::Straight(p) = outline else { return None };
+            let (top, bottom) = (p.center.1 - p.half.1, p.center.1 + p.half.1);
+            if to <= top || from >= bottom {
+                return Some(crossed);
+            }
+            let flat = p.half.1 - p.radius.1;
+            (from >= p.center.1 - flat && to <= p.center.1 + flat).then_some(crossed | 1 << i)
+        })
+    }
+
     /// Everything the line `y` crosses, in no particular order and without overlaps.
     fn cross(&mut self, y: f32) -> &[(f32, f32)] {
         let spans = &mut self.spans;
@@ -197,10 +214,17 @@ pub fn cover(pieces: impl Iterator<Item = Piece>, clip: Area, mut paint: impl Fn
     let first = area.left.floor();
     let width = (area.right.ceil() - first) as usize;
     let mut row = vec![0.0f32; width + 2];
+    let mut before = None;
     for y in area.top.floor() as i32..area.bottom.ceil() as i32 {
         // Lines share only the part of the row inside the figure, so straight edges come out exact.
         let (from, to) = (area.top.max(y as f32), area.bottom.min(y as f32 + 1.0));
         let weight = (to - from) / LINES as f32;
+        let steady = figure.steady(from, to).filter(|_| to - from == 1.0);
+        if steady.is_some() && steady == before {
+            paint(y, first as i32, &row[..width]);
+            continue;
+        }
+        before = steady;
         row.fill(0.0);
         for line in 0..LINES {
             for &(a, b) in figure.cross(from + (line as f32 + 0.5) * weight) {
@@ -276,6 +300,29 @@ mod tests {
         });
         let share = |s: f32| vec![0.25 * s, s, s, 0.25 * s];
         assert_eq!(rows, [(0, 0, share(0.5)), (1, 0, share(1.0))]);
+    }
+
+    #[test]
+    fn repeated_rows_are_the_same_as_counted_ones() {
+        // Clipped to one row there is nothing to repeat.
+        let rows = |pieces: &[Piece], clip: Area| {
+            let mut rows = Vec::new();
+            cover(pieces.iter().copied(), clip, |y, x, row| rows.push((y, x, row.to_vec())));
+            rows
+        };
+        let hole = Piece::block(12.0, 12.0, 6.0, 5.0, 0.0).cut();
+        let round = Piece::block(9.0, 30.0, 9.3, 9.0, 3.0);
+        for pieces in [
+            &[Piece::block(10.3, 20.0, 17.0, 40.0, 5.0)][..],
+            &[Piece::block(10.0, 20.4, 17.5, 39.0, 0.0), hole],
+            &[Piece::block(10.0, 20.0, 18.0, 40.0, 8.0), hole, round.cut()],
+            &[Piece::block(10.0, 10.0, 18.0, 20.0, 0.0), Piece::block(14.0, 30.0, 18.0, 20.0, 0.0)],
+            &[Piece::block(10.0, 20.0, 18.0, 40.0, 0.0), round.turn(20.0).cut()],
+        ] {
+            let whole = rows(pieces, Area::ALL);
+            let alone = |y: i32| rows(pieces, Area { top: y as f32, bottom: y as f32 + 1.0, ..Area::ALL });
+            assert_eq!(whole, whole.iter().flat_map(|(y, ..)| alone(*y)).collect::<Vec<_>>());
+        }
     }
 
     #[test]

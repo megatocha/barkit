@@ -119,18 +119,31 @@ fn share(v: f32) -> u32 {
     (v.clamp(0.0, 1.0) * 256.0 + 0.5) as u32
 }
 
-fn mix(a: Pixel, b: Pixel, part: u32) -> Pixel {
-    match part {
-        0 => a,
-        256 => b,
-        _ => std::array::from_fn(|i| ((a[i] as u32 * (256 - part) + b[i] as u32 * part + 128) >> 8) as u8),
-    }
+/// `part` of 256 is the second color. Two channels are counted in one number, each has 16 bits for itself.
+#[inline(always)]
+pub fn mix(a: Pixel, b: Pixel, part: u32) -> Pixel {
+    const HALF: u32 = 0x00FF_00FF;
+    let (a, b, rest) = (u32::from_le_bytes(a), u32::from_le_bytes(b), 256 - part);
+    let even = ((a & HALF) * rest + (b & HALF) * part + 0x0080_0080) >> 8 & HALF;
+    let odd = ((a >> 8 & HALF) * rest + (b >> 8 & HALF) * part + 0x0080_0080) & !HALF;
+    (even | odd).to_le_bytes()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gfx::Gfx;
+
+    #[test]
+    fn channels_do_not_touch_each_other() {
+        for part in 0..=256 {
+            for v in 0..=255u8 {
+                let (a, b) = ([v, 255, 255 - v, 0], [255 - v, 0, 7, 255]);
+                let one = |i: usize| ((a[i] as u32 * (256 - part) + b[i] as u32 * part + 128) >> 8) as u8;
+                assert_eq!(mix(a, b, part), std::array::from_fn(one), "{part} of 256");
+            }
+        }
+    }
 
     fn turned(way: Way, d: f32, pages: [&[Pixel]; 2]) -> Vec<Pixel> {
         let mut c = Canvas::new(&Gfx::new("en").unwrap(), 40, 30, 1.0).unwrap();

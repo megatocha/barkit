@@ -106,8 +106,12 @@ struct Line {
     ink: Vec<Ink>,
 }
 
-/// Text, family, size, weight and scale.
-type Key = (String, usize, u32, i32, u32);
+/// Text, family, size, weight, scale and language.
+type Key = (String, usize, u32, i32, u32, &'static str);
+
+fn key(text: &str, font: Font, scale: f32, tag: &'static str) -> Key {
+    (text.to_owned(), font.family.0 as usize, font.size.to_bits(), font.weight, scale.to_bits(), tag)
+}
 
 #[derive(Clone)]
 pub struct Gfx {
@@ -120,6 +124,8 @@ pub struct Gfx {
     pub tag: &'static str,
     /// Lines that are on the screen now: an animation needs them on every frame.
     lines: Rc<RefCell<BTreeMap<Key, Rc<Line>>>>,
+    /// Widths that were asked for: DirectWrite takes longer to measure a line than we take to draw it.
+    widths: Rc<RefCell<BTreeMap<Key, f32>>>,
     bounds: Rc<RefCell<Vec<(*const Piece, Area)>>>,
 }
 
@@ -129,7 +135,15 @@ impl Gfx {
             let dwrite: IDWriteFactory3 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let params = dwrite.CreateRenderingParams()?;
             let contrast = params.cast::<IDWriteRenderingParams1>()?.GetGrayscaleEnhancedContrast();
-            Ok(Self { dwrite, params, contrast, tag, lines: Rc::default(), bounds: Rc::default() })
+            Ok(Self {
+                dwrite,
+                params,
+                contrast,
+                tag,
+                lines: Rc::default(),
+                widths: Rc::default(),
+                bounds: Rc::default(),
+            })
         }
     }
 
@@ -151,7 +165,7 @@ impl Gfx {
     }
 
     fn line(&self, text: &str, font: Font, scale: f32) -> Result<Rc<Line>> {
-        let key = (text.to_owned(), font.family.0 as usize, font.size.to_bits(), font.weight, scale.to_bits());
+        let key = key(text, font, scale, self.tag);
         if let Some(line) = self.lines.borrow().get(&key) {
             return Ok(line.clone());
         }
@@ -168,6 +182,7 @@ impl Gfx {
     /// Lets go of lines that are no longer needed.
     pub fn forget(&self) {
         self.lines.borrow_mut().clear();
+        self.widths.borrow_mut().clear();
     }
 
     /// What the pieces take together.
@@ -191,7 +206,14 @@ impl Gfx {
     }
 
     pub fn width(&self, text: &str, font: Font) -> f32 {
-        self.layout(text, font).map_or(0.0, |l| size_of_layout(&l).0)
+        // It doesn't depend on the scale.
+        let key = key(text, font, 1.0, self.tag);
+        if let Some(width) = self.widths.borrow().get(&key) {
+            return *width;
+        }
+        let width = self.layout(text, font).map_or(0.0, |l| size_of_layout(&l).0);
+        self.widths.borrow_mut().insert(key, width);
+        width
     }
 }
 
@@ -448,12 +470,20 @@ impl Canvas {
         let (clip, stride, opacity) = (self.clip, self.width as usize, self.opacity);
         let pixels = self.bytes().as_chunks_mut::<4>().0;
         raster::cover([piece].into_iter(), clip, |y, x, row| {
-            let start = y as usize * stride + x as usize;
+            // The place may be larger than the picture on any side.
             let line = (y - top) as usize;
-            for (i, (pixel, &share)) in pixels[start..].iter_mut().zip(row).enumerate() {
-                let column = (x + i as i32 - left) as usize;
-                if line < image.height && column < image.width {
-                    let ink = image.pixels[line * image.width + column].map(|v| v as f32 * opacity);
+            if line >= image.height {
+                return;
+            }
+            let (skip, column) = ((left - x).max(0) as usize, (x - left).max(0) as usize);
+            let start = y as usize * stride + x as usize + skip;
+            let source = image.pixels[line * image.width..][..image.width].iter().skip(column);
+            let shares = row.iter().skip(skip);
+            for ((pixel, &share), from) in pixels[start..].iter_mut().zip(shares).zip(source) {
+                if opacity == 1.0 && share == 1.0 && from[3] == 255 {
+                    *pixel = *from;
+                } else {
+                    let ink = from.map(|v| v as f32 * opacity);
                     blend(pixel, &ink, ink[3] / 255.0, share);
                 }
             }
@@ -598,6 +628,12 @@ impl Canvas {
     pub fn pixels(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize) }
     }
+
+    /// The same to change them in place.
+    pub fn pixels_mut(&mut self) -> &mut [u8] {
+        let _ = unsafe { GdiFlush() };
+        self.bytes()
+    }
 }
 
 impl Drop for Canvas {
@@ -615,7 +651,31 @@ fn byte(v: f32) -> u8 {
 }
 
 /// `ink` is multiplied by its own opacity `a` already, `share` is how much of the pixel it covers.
+/// Most of the time of a frame goes here, so all four colors are counted at once. Every x64 processor has SSE2.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
 fn blend(pixel: &mut [u8; 4], ink: &[f32; 4], a: f32, share: f32) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let bytes = _mm_cvtsi32_si128(i32::from_ne_bytes(*pixel));
+        let old = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(bytes, zero), zero));
+        let old = _mm_mul_ps(old, _mm_set1_ps(1.0 - a * share));
+        let new = _mm_mul_ps(_mm_loadu_ps(ink.as_ptr()), _mm_set1_ps(share));
+        let sum = _mm_cvttps_epi32(_mm_add_ps(_mm_add_ps(old, new), _mm_set1_ps(0.5)));
+        let words = _mm_packs_epi32(sum, sum);
+        *pixel = _mm_cvtsi128_si32(_mm_packus_epi16(words, words)).to_ne_bytes();
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn blend(pixel: &mut [u8; 4], ink: &[f32; 4], a: f32, share: f32) {
+    blend_plainly(pixel, ink, a, share);
+}
+
+/// The same one color after another.
+#[cfg(any(test, not(target_arch = "x86_64")))]
+fn blend_plainly(pixel: &mut [u8; 4], ink: &[f32; 4], a: f32, share: f32) {
     let rest = 1.0 - a * share;
     for (v, ink) in pixel.iter_mut().zip(ink) {
         *v = (*v as f32 * rest + ink * share + 0.5) as u8;
@@ -632,6 +692,30 @@ mod tests {
 
     fn alpha(c: &Canvas, x: usize, y: usize) -> u8 {
         c.pixels()[(y * 20 + x) * 4 + 3]
+    }
+
+    #[test]
+    fn colors_blend_the_same_at_once_and_one_by_one() {
+        let steps = || (0..=20).map(|i| i as f32 / 20.0);
+        for (old, share) in (0..=255u8).flat_map(|old| steps().map(move |share| (old, share))) {
+            for a in steps() {
+                let ink = [0.0, 0.3, 0.77, 1.0].map(|v| v * a * 255.0);
+                let (mut at_once, mut plain) = ([old, 255 - old, old / 2, 255], [old, 255 - old, old / 2, 255]);
+                blend(&mut at_once, &ink, a, share);
+                blend_plainly(&mut plain, &ink, a, share);
+                assert_eq!(at_once, plain, "{old} under {ink:?}, {a} and {share}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_width_is_remembered_until_it_is_forgotten() {
+        let gfx = Gfx::new("en").unwrap();
+        let (small, large) = (gfx.width("Text", Font::text(10.0)), gfx.width("Text", Font::text(20.0)));
+        assert!(small < large && small == gfx.width("Text", Font::text(10.0)));
+        assert_eq!(gfx.widths.borrow().len(), 2);
+        gfx.forget();
+        assert!(gfx.widths.borrow().is_empty());
     }
 
     #[test]
