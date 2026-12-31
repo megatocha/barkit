@@ -17,6 +17,7 @@ What widgets on the Windows 11 taskbar have in common. It came out of BudsBar an
 | `lang` | Chooses a language from the ones of Windows |
 | `radio`, `bluetooth` | Events of the Bluetooth adapter, devices and their charge |
 | `sound` | Kinds of sound devices and their icons: headphones, speakers, a screen, a microphone |
+| `headphones` | Pictures of popular headphones and their cases, filled up to the charge. `models` finds the model by the name of a device, `looks` has the shapes |
 | `res` (a crate of its own) | The icon, the version and the manifest for an exe, without the Windows SDK |
 
     [dependencies]
@@ -30,7 +31,11 @@ before it is pushed, build the program with the folder next to it:
 
     cargo build --config "patch.'https://github.com/megatocha/barkit'.barkit.path='../barkit'"
 
+A picture of headphones follows photos of the real ones and has no logos. The name of a look is in the settings of users,
+so it never changes. BudsBar has the list of all models with their pictures, `src/catalog.rs`: a new one goes there too.
+
 Rules: no dependencies besides `windows`, no timers that poll, no Direct2D.
 
     cargo test --lib
+    python3 examples/looks.py <folder> [name] [--before <commit>]    # drawn headphones on a sheet, on any system
     cargo test --lib live -- --ignored --nocapture    # asks the real taskbar

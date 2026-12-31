@@ -9,6 +9,7 @@ pub mod anim;
 pub mod bluetooth;
 pub mod files;
 pub mod gfx;
+pub mod headphones;
 pub mod instance;
 pub mod lang;
 pub mod neighbors;
