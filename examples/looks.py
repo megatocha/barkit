@@ -58,7 +58,7 @@ def read(source):
     """{name: look}, a look is a dictionary like the structures `Look` and `Figure`."""
     source = re.sub(r"//.*", "", source.split("#[cfg(test)]")[0])
     constants = {}
-    for name, value in re.findall(r"\bconst ([A-Z_]+): Piece = ([^;]*);", source):
+    for name, value in re.findall(r"\bconst ([A-Z_]+): (?:Part|Piece) = ([^;]*);", source):
         constants[name] = pieces(value, constants)[0]
     lists = lambda text: [pieces(t, constants) for t in re.findall(r"&\[(.*?)\]", text, re.S)]
 

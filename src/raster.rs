@@ -45,6 +45,47 @@ impl Piece {
     }
 }
 
+/// A piece as a program stores it, in hundredths: there are hundreds of them, and this way they take a third of the room.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    /// The middle, the width and the height, the radius, the turn.
+    numbers: [i16; 6],
+    oval: bool,
+    cut: bool,
+}
+
+impl Part {
+    pub const fn oval(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { oval: true, ..Self::block(x, y, w, h, 0.0) }
+    }
+
+    pub const fn block(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Self {
+        let numbers = [packed(x), packed(y), packed(w), packed(h), packed(radius), 0];
+        Self { numbers, oval: false, cut: false }
+    }
+
+    pub const fn turn(mut self, turn: f32) -> Self {
+        self.numbers[5] = packed(turn);
+        self
+    }
+
+    pub const fn cut(self) -> Self {
+        Self { cut: true, ..self }
+    }
+
+    pub fn piece(self) -> Piece {
+        let [x, y, w, h, radius, turn] = self.numbers.map(|n| f32::from(n) / 100.0);
+        let piece = if self.oval { Piece::oval(x, y, w, h) } else { Piece::block(x, y, w, h, radius) };
+        Piece { turn, cut: self.cut, ..piece }
+    }
+}
+
+const fn packed(v: f32) -> i16 {
+    let v = v * 100.0;
+    assert!(v.abs() < i16::MAX as f32, "too large for a part");
+    (if v < 0.0 { v - 0.5 } else { v + 0.5 }) as i16
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
     pub left: f32,
@@ -268,6 +309,14 @@ pub fn bounds(pieces: &[Piece]) -> Area {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_loses_nothing() {
+        let same = |part: Part, piece: Piece| assert_eq!(format!("{:?}", part.piece()), format!("{piece:?}"));
+        same(Part::oval(8.35, 7.8, 15.2, 15.6).turn(-28.33), Piece::oval(8.35, 7.8, 15.2, 15.6).turn(-28.33));
+        same(Part::block(9.0, -5.0, 40.0, 30.0, 0.0).cut(), Piece::block(9.0, -5.0, 40.0, 30.0, 0.0).cut());
+        same(Part::block(0.93, 8.11, 0.85, 5.0, 0.42), Piece::block(0.93, 8.11, 0.85, 5.0, 0.42));
+    }
 
     fn sum(pieces: &[Piece], clip: Area) -> f32 {
         let mut sum = 0.0;

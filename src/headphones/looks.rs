@@ -9,23 +9,23 @@
 #![allow(clippy::approx_constant)]
 
 use super::models::Form::{self, Bean, OverEar, Stem};
-use crate::raster::Piece;
+use crate::raster::Part;
 
 /// One drawing: an earbud, whole over-ear headphones or a case.
 pub struct Figure {
     pub width: f32,
     /// The silhouette and the seams wide enough for any size.
-    pub shape: &'static [Piece],
+    pub shape: &'static [Part],
     /// Details that need room: on the taskbar of a regular screen they would be specks of half a pixel.
-    pub fine: &'static [Piece],
+    pub fine: &'static [Part],
     /// What stands there instead of them.
-    pub coarse: &'static [Piece],
+    pub coarse: &'static [Part],
     /// Parts that are never filled with charge, they are cut out of the filled picture.
-    pub pale: &'static [Piece],
+    pub pale: &'static [Part],
     /// Every piece of `shape` and `fine` is repeated on the other side.
     pub twin: bool,
     /// Pieces without a pair, such as a microphone on a boom.
-    pub single: &'static [Piece],
+    pub single: &'static [Part],
 }
 
 /// Headphones of one model, or of several that look the same.
@@ -56,50 +56,50 @@ impl Look {
         ALL.iter().find(|l| l.name == name).copied()
     }
 
-    const fn coarse(mut self, pieces: &'static [Piece]) -> Self {
+    const fn coarse(mut self, pieces: &'static [Part]) -> Self {
         self.figure.coarse = pieces;
         self
     }
 
-    const fn pale(mut self, pieces: &'static [Piece]) -> Self {
+    const fn pale(mut self, pieces: &'static [Part]) -> Self {
         self.figure.pale = pieces;
         self
     }
 
-    const fn single(mut self, pieces: &'static [Piece]) -> Self {
+    const fn single(mut self, pieces: &'static [Part]) -> Self {
         self.figure.single = pieces;
         self
     }
 }
 
-type Pieces = &'static [Piece];
+type Parts = &'static [Part];
 
-const fn figure(width: f32, shape: Pieces, fine: Pieces) -> Figure {
+const fn figure(width: f32, shape: Parts, fine: Parts) -> Figure {
     Figure { width, shape, fine, coarse: &[], pale: &[], twin: false, single: &[] }
 }
 
-const fn bud(name: &'static str, width: f32, case: &'static Figure, shape: Pieces, fine: Pieces) -> Look {
+const fn bud(name: &'static str, width: f32, case: &'static Figure, shape: Parts, fine: Parts) -> Look {
     Look { name, form: Bean, figure: figure(width, shape, fine), case }
 }
 
-const fn stem(name: &'static str, width: f32, case: &'static Figure, shape: Pieces, fine: Pieces) -> Look {
+const fn stem(name: &'static str, width: f32, case: &'static Figure, shape: Parts, fine: Parts) -> Look {
     Look { name, form: Stem, figure: figure(width, shape, fine), case }
 }
 
-const fn over(name: &'static str, width: f32, shape: Pieces, fine: Pieces) -> Look {
+const fn over(name: &'static str, width: f32, shape: Parts, fine: Parts) -> Look {
     Look { name, form: OverEar, figure: Figure { twin: true, ..figure(width, shape, fine) }, case: &POCKET }
 }
 
-const fn o(x: f32, y: f32, w: f32, h: f32) -> Piece {
-    Piece::oval(x, y, w, h)
+const fn o(x: f32, y: f32, w: f32, h: f32) -> Part {
+    Part::oval(x, y, w, h)
 }
 
-const fn b(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Piece {
-    Piece::block(x, y, w, h, radius)
+const fn b(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Part {
+    Part::block(x, y, w, h, radius)
 }
 
 /// The headband is an oval ring without its lower part.
-const fn below(y: f32) -> Piece {
+const fn below(y: f32) -> Part {
     b(9.0, y + 15.0, 40.0, 30.0, 0.0).cut()
 }
 
@@ -294,7 +294,7 @@ static LONG: Figure = figure(
 
 // ---------------------------------------------------------------- everything else
 
-const TIP: Piece = b(5.5, 13.4, 8.4, 7.6, 3.5).turn(24.0);
+const TIP: Part = b(5.5, 13.4, 8.4, 7.6, 3.5).turn(24.0);
 
 looks! {
     // Common shapes for models that are not drawn yet.

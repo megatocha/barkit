@@ -26,12 +26,13 @@ pub fn pieces(figure: &Figure, small: bool) -> Vec<Piece> {
     let halves = figure.shape.iter().chain(if small { figure.coarse } else { figure.fine });
     let mut all = Vec::with_capacity(32);
     for piece in halves {
-        all.push(*piece);
+        let piece = piece.piece();
+        all.push(piece);
         if figure.twin {
             all.push(piece.place((0.0, 0.0), 1.0, Some(figure.width)));
         }
     }
-    all.extend(figure.single);
+    all.extend(figure.single.iter().map(|p| p.piece()));
     all
 }
 
@@ -49,7 +50,7 @@ fn draw(c: &mut Canvas, figure: &'static Figure, at: (f32, f32), k: f32, mirror:
         // Less than two pixels can't be seen on a rounded bottom.
         let filled = ((area.bottom - area.top) * k * f.level).max(2.5);
         let clip = Rect::new(at.0 - 2.0, at.1 + area.bottom * k - filled, figure.width * k + 4.0, filled + 1.0);
-        pieces.extend(figure.pale);
+        pieces.extend(figure.pale.iter().map(|p| p.piece()));
         c.clipped(clip, |c| c.shape(&pieces, at, k, mirror, f.color));
     }
 }

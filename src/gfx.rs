@@ -1,6 +1,6 @@
 //! The canvas: a plain bitmap in memory. Shapes come from `raster`, letters from DirectWrite.
 
-use crate::raster::{self, Area, Piece};
+use crate::raster::{self, Area, Part, Piece};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -126,7 +126,7 @@ pub struct Gfx {
     lines: Rc<RefCell<BTreeMap<Key, Rc<Line>>>>,
     /// Widths that were asked for: DirectWrite takes longer to measure a line than we take to draw it.
     widths: Rc<RefCell<BTreeMap<Key, f32>>>,
-    bounds: Rc<RefCell<Vec<(*const Piece, Area)>>>,
+    bounds: Rc<RefCell<Vec<(*const Part, Area)>>>,
 }
 
 impl Gfx {
@@ -185,13 +185,13 @@ impl Gfx {
         self.widths.borrow_mut().clear();
     }
 
-    /// What the pieces take together.
-    pub fn bounds(&self, pieces: &'static [Piece]) -> Area {
-        let key = pieces.as_ptr();
+    /// What the parts take together.
+    pub fn bounds(&self, parts: &'static [Part]) -> Area {
+        let key = parts.as_ptr();
         if let Some((_, area)) = self.bounds.borrow().iter().find(|(k, _)| *k == key) {
             return *area;
         }
-        let area = raster::bounds(pieces);
+        let area = raster::bounds(&parts.iter().map(|p| p.piece()).collect::<Vec<_>>());
         self.bounds.borrow_mut().push((key, area));
         area
     }
